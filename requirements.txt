@@ -1,0 +1,5 @@
+numpy
+scipy
+matplotlib
+gymnasium
+stable-baselines3
