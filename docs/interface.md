@@ -18,6 +18,11 @@ Change this file only when both of you agree, and note the change at the bottom.
 
 Position along the floor: x = phi * wheel_radius
 
+IMPORTANT: phi is the wheel angle measured against the ground, not against the body.
+The encoders measure the wheel relative to the body, so the firmware computes:
+  phi = encoder_angle + theta
+(Both are positive in the same rotational sense when the robot faces FRONT.)
+
 ## Control input  u
 - u = V_cmd / 10 V, clipped to [-1, 1]. Positive u drives the robot forward.
 - How the firmware applies u:
@@ -58,3 +63,4 @@ Position along the floor: x = phi * wheel_radius
 
 ## Change log
 - v0 (6 Dec 2026): first version
+- v0.1 (6 Dec 2026): clarified phi = encoder_angle + theta (absolute wheel angle)
