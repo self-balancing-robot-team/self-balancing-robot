@@ -1,65 +1,52 @@
+from pathlib import Path
+import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import solve_ivp
-import matplotlib.pyplot as plt
 
-# ==========================================
-# Wheeled Inverted Pendulum - Passive Fall Test
-# State vector: [theta, theta_dot, phi, phi_dot]
-# theta: pendulum tilt angle (rad)
-# phi: wheel position (rad)
-# ==========================================
+from robot_model import WheeledRobotModel
 
-# Documented placeholder parameters
-g = 9.81   # Acceleration due to gravity (m/s^2)
-l_1 = 0.25
-l_2 = 0.50 # Pendulum length to center of mass (m)
-def wip_dynamics(t, state):
-    theta, theta_dot, phi, phi_dot = state
-    
-    # Nonlinear passive pendulum dynamics (no control input u = 0)
-    theta_ddot = (g / l_2) * np.sin(theta)
-    
-    # Wheel acceleration placeholder (free-wheeling)
-    phi_ddot = 0.0 
-    
-    return [theta_dot, theta_ddot, phi_dot, phi_ddot]
 
-# Simulation time settings (2 seconds total)
-t_span = (0, 2.0)
-t_eval = np.linspace(0, 2.0, 200)
+def run_fall_test(theta0_deg: float = 5.0, threshold_deg: float = 30.0, t_max: float = 1.0):
+    model = WheeledRobotModel()
+    y0 = np.array([0.0, 0.0, np.deg2rad(theta0_deg), 0.0], dtype=float)
+    threshold_rad = np.deg2rad(threshold_deg)
 
-# Initial state: 5 degrees tilt (converted to radians), zero velocities
-theta_0 = np.deg2rad(5.0)
-initial_state = [theta_0, 0.0, 0.0, 0.0]
+    def hit_threshold(_t, y):
+        return y[2] - threshold_rad
 
-# Run the ODE solver
-sol = solve_ivp(wip_dynamics, t_span, initial_state, t_eval=t_eval)
+    hit_threshold.terminal = False
+    hit_threshold.direction = 1
 
-# Convert tilt angle to degrees for analysis and plotting
-theta_deg = np.rad2deg(sol.y[0])
+    t_eval = np.linspace(0.0, t_max, 2001)
+    sol = solve_ivp(
+        lambda _t, y: model.derivatives(y, tau=0.0),
+        (0.0, t_max),
+        y0,
+        t_eval=t_eval,
+        events=hit_threshold,
+        rtol=1e-9,
+        atol=1e-11,
+    )
 
-# Check when it falls beyond 30 degrees
-exceed_30 = np.where(np.abs(theta_deg) > 30.0)[0]
-if len(exceed_30) > 0:
-    fall_time = sol.t[exceed_30[0]]
-    print(f"SUCCESS: Pendulum exceeded 30° at t = {fall_time:.2f} seconds.")
-else:
-    print("Pendulum did not exceed 30° within the time limit.")
+    fall_time = float(sol.t_events[0][0]) if len(sol.t_events[0]) > 0 else float("nan")
+    print(f"Wheeled robot fall time (5 deg -> 30 deg): {fall_time:.3f} s")
 
-# Generate and save the plot
-plt.figure(figsize=(8, 5))
-plt.plot(sol.t, theta_deg, label='Tilt Angle θ (deg)', color='crimson', linewidth=2)
-plt.axhline(30, color='blue', linestyle='--', label='30° Fall Threshold')
-plt.title('Wheeled Inverted Pendulum - Passive Fall Test (5° Start)')
-plt.xlabel('Time (s)')
-plt.ylabel('Tilt Angle (degrees)')
-plt.grid(True)
-plt.legend()
-plt.tight_layout()
+    plt.figure(figsize=(7, 4))
+    plt.plot(sol.t, np.rad2deg(sol.y[2]), label="Tilt Angle θ (deg)")
+    plt.axhline(threshold_deg, linestyle="--", color="tab:red", label=f"{threshold_deg:.0f}° Fall Threshold")
+    if not np.isnan(fall_time):
+        plt.axvline(fall_time, linestyle=":", color="tab:green", label=f"t = {fall_time:.3f} s")
+    plt.xlabel("Time (s)")
+    plt.ylabel("Tilt Angle (deg)")
+    plt.title("Wheeled Inverted Pendulum - Passive Fall Test")
+    plt.legend()
+    plt.grid(True)
+    plt.tight_layout()
 
-# Save plot to sim folder
-plt.savefig('sim/fall_test_plot.png')
-print("Plot saved as sim/fall_test_plot.png")
+    out_path = Path(__file__).with_name("fall_test_plot.png")
+    plt.savefig(out_path)
+    plt.show()
 
-# Display the plot window
-plt.show()
+
+if __name__ == "__main__":
+    run_fall_test()
