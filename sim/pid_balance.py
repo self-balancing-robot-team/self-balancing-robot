@@ -1,137 +1,136 @@
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.integrate import solve_ivp
+
+from robot_model import RobotParams, WheeledRobotModel
 
 
-# --- Coupled Wheel/Cart + Inverted Pendulum Model ---
-GRAVITY = 9.81          # m/s^2
-LENGTH = 0.25           # pendulum COM length (m)
-MASS_PEND = 0.8         # pendulum/body mass (kg)
-MASS_WHEEL = 0.3        # wheel/base mass (kg)
-WHEEL_RADIUS = 0.05     # wheel radius (m)
-MAX_TORQUE = 1.5        # N*m cap on motor output
+def rk4_step(model: WheeledRobotModel, state: np.ndarray, u: float, dt: float, substeps: int = 5) -> np.ndarray:
+    """Advance coupled wheeled dynamics by dt holding u constant."""
+    h = dt / substeps
+    y = state.astype(float).copy()
+    for _ in range(substeps):
+        tau1 = model.motor_torque(u, y[1], y[3])
+        k1 = model.derivatives(y, tau1)
+
+        y2 = y + 0.5 * h * k1
+        tau2 = model.motor_torque(u, y2[1], y2[3])
+        k2 = model.derivatives(y2, tau2)
+
+        y3 = y + 0.5 * h * k2
+        tau3 = model.motor_torque(u, y3[1], y3[3])
+        k3 = model.derivatives(y3, tau3)
+
+        y4 = y + h * k3
+        tau4 = model.motor_torque(u, y4[1], y4[3])
+        k4 = model.derivatives(y4, tau4)
+
+        y = y + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    return y
 
 
-def motor_torque(cmd: float) -> float:
-    """Clamp control command to physical motor torque limits."""
-    return float(np.clip(cmd, -MAX_TORQUE, MAX_TORQUE))
-
-
-def pendulum_derivatives(state: np.ndarray, tau: float) -> np.ndarray:
-    """
-    State: [theta, theta_dot, x, x_dot]
-    theta = 0 is upright; positive theta is tilting forward (+x).
-    Positive wheel torque tau pushes the wheel forward (+x), producing
-    a stabilizing counter-torque on the tilt angle.
-    """
-    theta, theta_dot, x, x_dot = state
-    force_x = tau / WHEEL_RADIUS
-    total_mass = MASS_PEND + MASS_WHEEL
-    inertia = MASS_PEND * (LENGTH ** 2)
-
-    sin_t = np.sin(theta)
-    cos_t = np.cos(theta)
-
-    # Coupled cart-pole equations of motion
-    denom = total_mass * inertia - (MASS_PEND * LENGTH * cos_t) ** 2
-    x_ddot = (
-        inertia * (force_x + MASS_PEND * LENGTH * (theta_dot ** 2) * sin_t - 0.1 * x_dot)
-        + MASS_PEND * LENGTH * cos_t * (MASS_PEND * GRAVITY * LENGTH * sin_t - 0.05 * theta_dot)
-    ) / denom
-
-    theta_ddot = (
-        total_mass * (MASS_PEND * GRAVITY * LENGTH * sin_t - 0.05 * theta_dot)
-        + MASS_PEND * LENGTH * cos_t * (force_x + MASS_PEND * LENGTH * (theta_dot ** 2) * sin_t - 0.1 * x_dot)
-    ) / denom
-
-    return np.array([theta_dot, theta_ddot, x_dot, x_ddot], dtype=float)
-
-
-class PIDController:
-    def __init__(self, kp: float, ki: float, kd: float, dt: float, integral_limit: float = 1.0):
-        self.kp = kp
-        self.ki = ki
-        self.kd = kd
-        self.dt = dt
-        self.integral_limit = integral_limit
-        self.integral = 0.0
-        self.prev_error = 0.0
-        self.first_step = True
-
-    def reset(self):
-        self.integral = 0.0
-        self.prev_error = 0.0
-        self.first_step = True
-
-    def update(self, setpoint: float, measurement: float) -> float:
-        error = setpoint - measurement
-        self.integral = float(np.clip(
-            self.integral + error * self.dt,
-            -self.integral_limit,
-            self.integral_limit,
-        ))
-        if self.first_step:
-            derivative = 0.0
-            self.first_step = False
-        else:
-            derivative = (error - self.prev_error) / self.dt
-        self.prev_error = error
-
-        return self.kp * error + self.ki * self.integral + self.kd * derivative
-
-
-def simulate_balance(
-    theta0_deg: float = 2.0,
-    t_end: float = 3.0,
-    dt: float = 0.01,
-    kp: float = 12.0,
-    ki: float = 0.0,
-    kd: float = 2.5,
+def run_balance_sim(
+    theta0_deg: float = 5.0,
+    t_end: float = 10.0,
+    dt: float = 0.005,
+    kp: float = 10.0,
+    kd: float = 0.6,
+    kx: float = 0.5,
+    kv: float = 1.5,
+    fall_limit_deg: float = 45.0,
 ):
-    """Simulate a balance loop around upright (theta = 0 rad)."""
-    pid = PIDController(kp=kp, ki=ki, kd=kd, dt=dt)
-    times = np.arange(0.0, t_end + dt, dt)
-    state = np.array([np.deg2rad(theta0_deg), 0.0, 0.0, 0.0], dtype=float)
-    history = np.zeros((len(times), 5), dtype=float)  # t, theta_deg, theta_dot, x, torque
+    params = RobotParams(r_motor=11.5)
+    model = WheeledRobotModel(params)
 
-    for idx, t in enumerate(times):
-        theta, theta_dot, x, x_dot = state
-        raw_cmd = pid.update(setpoint=0.0, measurement=theta)
-        tau = motor_torque(raw_cmd)
+    n_steps = int(round(t_end / dt))
+    state = np.array([0.0, 0.0, np.deg2rad(theta0_deg), 0.0], dtype=float)
 
-        history[idx] = [t, np.rad2deg(theta), theta_dot, x, tau]
+    t_list = []
+    x_list = []
+    theta_deg_list = []
+    u_list = []
 
-        sol = solve_ivp(
-            lambda _t, y: pendulum_derivatives(y, tau),
-            (0.0, dt),
-            state,
-            t_eval=[dt],
-        )
-        state = sol.y[:, -1]
+    t_curr = 0.0
+    for _ in range(n_steps):
+        x, x_dot, theta, theta_dot = state
+        theta_deg = float(np.rad2deg(theta))
 
-    return history
+        if abs(theta_deg) > fall_limit_deg:
+            break
+
+        u = float(np.clip(kp * theta + kd * theta_dot + kx * x + kv * x_dot, -1.0, 1.0))
+
+        t_list.append(t_curr)
+        x_list.append(x)
+        theta_deg_list.append(theta_deg)
+        u_list.append(u)
+
+        state = rk4_step(model, state, u=u, dt=dt, substeps=5)
+        t_curr += dt
+    else:
+        x, x_dot, theta, theta_dot = state
+        theta_deg = float(np.rad2deg(theta))
+        u_final = float(np.clip(kp * theta + kd * theta_dot + kx * x + kv * x_dot, -1.0, 1.0))
+        t_list.append(t_curr)
+        x_list.append(x)
+        theta_deg_list.append(theta_deg)
+        u_list.append(u_final)
+
+    return (
+        np.array(t_list, dtype=float),
+        np.array(theta_deg_list, dtype=float),
+        np.array(u_list, dtype=float),
+        np.array(x_list, dtype=float),
+    )
 
 
 if __name__ == "__main__":
-    data = simulate_balance(theta0_deg=2.0, ki=0.0, kp=12.0, kd=2.5)
-    t, theta_deg, theta_dot, x, tau = data.T
-    print(f"Start angle: {theta_deg[0]:.2f} deg -> End angle: {theta_deg[-1]:.2f} deg")
-    print(f"Max wheel travel: {np.max(np.abs(x)):.3f} m | Max torque: {np.max(np.abs(tau)):.2f} N*m")
+    kp, kd, kx, kv = 10.0, 0.6, 0.5, 1.5
 
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
-    ax1.plot(t, theta_deg, label="Tilt Angle θ (deg)")
-    ax1.axhline(0.0, linestyle="--", color="gray", label="Upright (0°)")
-    ax1.set_ylabel("Tilt (deg)")
-    ax1.set_title("PID Balance Simulation")
-    ax1.legend()
+    # 1. Full state feedback: PD + position & wheel speed
+    t_full, theta_full, u_full, x_full = run_balance_sim(
+        theta0_deg=5.0, t_end=10.0, dt=0.005, kp=kp, kd=kd, kx=kx, kv=kv
+    )
+
+    # 2. PD only (Kx = Kv = 0), stopping if |theta| > 45 deg
+    t_pd, theta_pd, u_pd, x_pd = run_balance_sim(
+        theta0_deg=5.0, t_end=10.0, dt=0.005, kp=kp, kd=kd, kx=0.0, kv=0.0, fall_limit_deg=45.0
+    )
+
+    print(
+        f"PD + Wheel Speed (Kp={kp}, Kd={kd}, Kx={kx}, Kv={kv}) -> "
+        f"End θ: {theta_full[-1]:.2f} deg | End x: {x_full[-1]*1000:.1f} mm | Max |u|: {np.max(np.abs(u_full)):.2f}",
+        flush=True,
+    )
+    print(
+        f"PD Only          (Kp={kp}, Kd={kd}, Kx=0.0, Kv=0.0) -> "
+        f"Stopped at t={t_pd[-1]:.2f} s | θ: {theta_pd[-1]:.2f} deg | x: {x_pd[-1]:.2f} m",
+        flush=True,
+    )
+
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(9, 8), sharex=True)
+
+    ax1.plot(t_full, theta_full, label="PD + Wheel Speed (Kp=10, Kd=0.6, Kx=0.5, Kv=1.5)", linewidth=1.8)
+    ax1.plot(t_pd, theta_pd, "--", color="tab:gray", label="PD Only (Kx=0, Kv=0, stops >45°)")
+    ax1.axhline(2.0, linestyle=":", color="tab:red", linewidth=0.9, label="±2° Target Band")
+    ax1.axhline(-2.0, linestyle=":", color="tab:red", linewidth=0.9)
+    ax1.set_ylabel("Tilt θ (deg)")
+    ax1.set_title("Wheeled Robot Balance: PD Only vs. PD + Position/Speed Feedback (r_motor = 11.5 Ω)")
+    ax1.legend(loc="upper right")
     ax1.grid(True)
 
-    ax2.plot(t, tau, color="tab:orange", label="Motor Torque (N·m)")
-    ax2.set_xlabel("Time (s)")
-    ax2.set_ylabel("Torque (N·m)")
-    ax2.legend()
+    ax2.plot(t_full, u_full, color="tab:orange", label="u (PD + Speed)", linewidth=1.8)
+    ax2.plot(t_pd, u_pd, "--", color="tab:gray", label="u (PD Only)")
+    ax2.set_ylabel("Control u [-1, 1]")
+    ax2.legend(loc="upper right")
     ax2.grid(True)
 
+    ax3.plot(t_full, x_full, color="tab:green", label="x (PD + Speed)", linewidth=1.8)
+    ax3.plot(t_pd, x_pd, "--", color="tab:gray", label="x (PD Only, stops >45°)")
+    ax3.set_xlabel("Time (s)")
+    ax3.set_ylabel("Position x (m)")
+    ax3.legend(loc="upper right")
+    ax3.grid(True)
+
     plt.tight_layout()
-    plt.savefig("sim/pid_balance_plot.png")
+    plt.savefig("pid_balance_plot.png")
     plt.show()
