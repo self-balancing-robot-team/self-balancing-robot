@@ -14,7 +14,7 @@ class WheeledBalanceEnv(gym.Env):
         dt: float = 0.005,
         max_time: float = 10.0,
         fall_limit_deg: float = 30.0,
-        init_tilt_deg: float = 5.0,
+        init_tilt_deg: float = 10.0,
         randomize_init: bool = True,
         r_motor: float = 11.5,
     ):
@@ -38,9 +38,9 @@ class WheeledBalanceEnv(gym.Env):
         super().reset(seed=seed)
         if self.randomize_init:
             theta0 = float(self.np_random.uniform(-self.init_tilt_rad, self.init_tilt_rad))
-            x0 = float(self.np_random.uniform(-0.05, 0.05))
-            xdot0 = float(self.np_random.uniform(-0.05, 0.05))
-            tdot0 = float(self.np_random.uniform(-0.05, 0.05))
+            x0 = float(self.np_random.uniform(-0.1, 0.1))
+            xdot0 = float(self.np_random.uniform(-0.3, 0.3))
+            tdot0 = float(self.np_random.uniform(-0.5, 0.5))
         else:
             theta0, x0, xdot0, tdot0 = self.init_tilt_rad, 0.0, 0.0, 0.0
 
@@ -56,7 +56,7 @@ class WheeledBalanceEnv(gym.Env):
         x, x_dot, theta, theta_dot = self.state
         reward = float(1.0 - (theta ** 2) - 0.1 * (x ** 2) - 0.01 * (u ** 2))
 
-        terminated = bool(abs(theta) > np.deg2rad(30.0))
+        terminated = bool(abs(theta) > self.fall_limit_rad)
         truncated = bool(self.step_count >= self.max_steps)
 
         return self.state.astype(np.float32), reward, terminated, truncated, {}

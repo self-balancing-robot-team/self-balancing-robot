@@ -20,36 +20,52 @@ class RewardCurveCallback(BaseCallback):
 
 
 if __name__ == "__main__":
-    env = WheeledBalanceEnv(dt=0.005, max_time=10.0, fall_limit_deg=30.0, init_tilt_deg=5.0, randomize_init=True)
-    model = PPO(
-        "MlpPolicy",
-        env,
-        verbose=1,
-        n_steps=2048,
-        batch_size=64,
-        learning_rate=3e-4,
-        gamma=0.99,
-        seed=42,
-    )
-
-    cb = RewardCurveCallback()
+    seeds = [0, 1, 2]
     total_timesteps = 200_000
-    model.learn(total_timesteps=total_timesteps, callback=cb)
-    model.save("ppo_balance")
+    runs = {}
 
-    plt.figure(figsize=(8, 4.5))
-    if len(cb.episode_rewards) > 0:
-        rews = np.array(cb.episode_rewards)
-        steps = np.array(cb.timesteps)
-        plt.plot(steps, rews, alpha=0.35, color="tab:blue", label="Episode Reward")
-        win = min(25, len(rews))
-        smooth = np.convolve(rews, np.ones(win) / win, mode="valid")
-        plt.plot(steps[win - 1 :], smooth, color="tab:blue", linewidth=2.0, label=f"Moving Avg ({win} ep)")
+    for seed in seeds:
+        env = WheeledBalanceEnv(
+            dt=0.005,
+            max_time=10.0,
+            fall_limit_deg=30.0,
+            init_tilt_deg=10.0,
+            randomize_init=True,
+        )
+        model = PPO(
+            "MlpPolicy",
+            env,
+            verbose=1,
+            n_steps=2048,
+            batch_size=64,
+            learning_rate=3e-4,
+            gamma=0.99,
+            seed=seed,
+        )
+        cb = RewardCurveCallback()
+        print(f"\n=== Training PPO Seed {seed} (±10° random init) ===")
+        model.learn(total_timesteps=total_timesteps, callback=cb)
+
+        save_name = f"ppo_balance_seed{seed}"
+        model.save(save_name)
+        if seed == 0:
+            model.save("ppo_balance")
+
+        runs[seed] = (np.array(cb.timesteps), np.array(cb.episode_rewards))
+        env.close()
+
+    plt.figure(figsize=(9, 5))
+    for seed, (steps, rews) in runs.items():
+        if len(rews) > 0:
+            win = min(25, len(rews))
+            smooth = np.convolve(rews, np.ones(win) / win, mode="valid")
+            plt.plot(steps[win - 1 :], smooth, linewidth=2.0, label=f"Seed {seed} (MA {win})")
+
     plt.xlabel("Timesteps")
     plt.ylabel("Episode Return")
-    plt.title("PPO Baseline Reward Curve (Untuned Hyperparameters)")
+    plt.title("PPO Reward Curves Across 3 Seeds (±10° Random Start)")
     plt.legend(loc="lower right")
     plt.grid(True)
     plt.tight_layout()
-    plt.savefig("ppo_reward_curve.png", dpi=150)
+    plt.savefig("ppo_multi_seed_curve.png", dpi=150)
     plt.show()

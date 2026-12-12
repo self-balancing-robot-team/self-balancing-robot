@@ -8,8 +8,8 @@ from pid_balance import rk4_step
 from robot_model import RobotParams, WheeledRobotModel
 
 
-def perturb_params(base_params: RobotParams, scale: float = 1.3) -> RobotParams:
-    """Scale mass and height/pendulum length parameters by `scale` if present."""
+def perturb_params(base_params: RobotParams, scale: float) -> RobotParams:
+    """Scale mass and height/pendulum length parameters on the plant only."""
     updates = {}
     for field in dataclasses.fields(base_params):
         if field.name in {"mass", "m", "body_mass", "pend_mass", "l", "length", "height", "com_h"}:
@@ -36,7 +36,8 @@ def run_stress_case(
     rng = np.random.default_rng(seed)
     n_steps = int(round(t_end / dt))
     state = np.array([0.0, 0.0, np.deg2rad(theta0_deg), 0.0], dtype=float)
-    cmd_queue = deque([0.0] * max(delay_steps, 1), maxlen=max(delay_steps, 1))
+    q_len = max(delay_steps, 1)
+    cmd_queue = deque([0.0] * q_len, maxlen=q_len)
 
     t_out, th_out, u_out, x_out = [], [], [], []
     t_curr = 0.0
@@ -48,6 +49,7 @@ def run_stress_case(
             fell_at = t_curr
             break
 
+        # Noise goes strictly into the controller's observation, not physics
         obs_state = state.copy()
         if gyro_noise_deg_s > 0.0:
             obs_state[3] += float(rng.normal(0.0, np.deg2rad(gyro_noise_deg_s)))
@@ -91,11 +93,18 @@ def run_stress_case(
     }
 
 
+def fmt_result(res: dict) -> str:
+    if res["fell_at"] is not None:
+        return f"FELL @ {res['fell_at']:.2f}s"
+    return f"OK (max|θ|={res['max_abs_theta']:.2f}°, x={res['final_x_mm']:.1f}mm)"
+
+
 if __name__ == "__main__":
     dt = 0.005
     base_params = RobotParams(r_motor=11.5)
     nom_model = WheeledRobotModel(base_params)
 
+    # K is computed strictly on the nominal model
     A, B = linearize_upright(nom_model, eps=1e-5)
     Q = np.diag([1.0, 1.0, 10.0, 1.0])
     K_lqr, _, _, _ = design_lqr(A, B, Q, R=1.0, dt=dt)
@@ -104,47 +113,62 @@ if __name__ == "__main__":
     pd_fn = lambda s: kp * s[2] + kd * s[3] + kx * s[0] + kv * s[1]
     lqr_fn = lambda s: float(-(K_lqr @ s).item())
 
-    plant_30_up = WheeledRobotModel(perturb_params(base_params, 1.3))
-    plant_30_dn = WheeledRobotModel(perturb_params(base_params, 0.7))
-
-    scenarios = [
-        ("Nominal", nom_model, dict(delay_steps=0, deadband=0.0, gyro_noise_deg_s=0.0)),
-        ("10 ms Delay", nom_model, dict(delay_steps=2, deadband=0.0, gyro_noise_deg_s=0.0)),
-        ("Deadband |u|<0.08", nom_model, dict(delay_steps=0, deadband=0.08, gyro_noise_deg_s=0.0)),
-        ("Gyro Noise ±0.5°/s", nom_model, dict(delay_steps=0, deadband=0.0, gyro_noise_deg_s=0.5)),
-        ("Param +30% (m, l)", plant_30_up, dict(delay_steps=0, deadband=0.0, gyro_noise_deg_s=0.0)),
-        ("Param -30% (m, l)", plant_30_dn, dict(delay_steps=0, deadband=0.0, gyro_noise_deg_s=0.0)),
+    sweep_cases = [
+        # Delay: 10, 20, 40, 80 ms (at dt = 5 ms -> 2, 4, 8, 16 steps)
+        ("Delay 10 ms", nom_model, dict(delay_steps=2)),
+        ("Delay 20 ms", nom_model, dict(delay_steps=4)),
+        ("Delay 40 ms", nom_model, dict(delay_steps=8)),
+        ("Delay 80 ms", nom_model, dict(delay_steps=16)),
+        # Deadband: 0.08, 0.15, 0.25
+        ("Deadband 0.08", nom_model, dict(deadband=0.08)),
+        ("Deadband 0.15", nom_model, dict(deadband=0.15)),
+        ("Deadband 0.25", nom_model, dict(deadband=0.25)),
+        # Gyro noise: 0.5, 2, 5 °/s
+        ("Gyro Noise 0.5 °/s", nom_model, dict(gyro_noise_deg_s=0.5)),
+        ("Gyro Noise 2.0 °/s", nom_model, dict(gyro_noise_deg_s=2.0)),
+        ("Gyro Noise 5.0 °/s", nom_model, dict(gyro_noise_deg_s=5.0)),
+        # Parameters: ±30%, ±60%
+        ("Params +30% (m, l)", WheeledRobotModel(perturb_params(base_params, 1.3)), {}),
+        ("Params -30% (m, l)", WheeledRobotModel(perturb_params(base_params, 0.7)), {}),
+        ("Params +60% (m, l)", WheeledRobotModel(perturb_params(base_params, 1.6)), {}),
+        ("Params -60% (m, l)", WheeledRobotModel(perturb_params(base_params, 0.4)), {}),
     ]
 
-    fig, axes = plt.subplots(len(scenarios), 2, figsize=(11, 14), sharex=True)
-    for row, (label, p_model, kwargs) in enumerate(scenarios):
+    print(f"{'Scenario':22s} | {'PD + Speed':28s} | {'LQR':28s}")
+    print("-" * 84)
+
+    results = []
+    for label, p_model, kwargs in sweep_cases:
         res_pd = run_stress_case(label, pd_fn, nom_model, p_model, **kwargs)
         res_lqr = run_stress_case(label, lqr_fn, nom_model, p_model, **kwargs)
+        results.append((label, res_pd, res_lqr))
+        print(f"{label:22s} | {fmt_result(res_pd):28s} | {fmt_result(res_lqr):28s}")
 
-        pd_status = f"FELL @ {res_pd['fell_at']:.2f}s" if res_pd["fell_at"] else f"OK (x={res_pd['final_x_mm']:.1f}mm)"
-        lqr_status = f"FELL @ {res_lqr['fell_at']:.2f}s" if res_lqr["fell_at"] else f"OK (x={res_lqr['final_x_mm']:.1f}mm)"
-        print(f"{label:22s} | PD+Speed: {pd_status:20s} | LQR: {lqr_status:20s}")
+    # Plot zoomed tilt (±3°) and position x across all sweep cases
+    n_rows = len(results)
+    fig, axes = plt.subplots(n_rows, 2, figsize=(11, 2.1 * n_rows), sharex=True)
+    for idx, (label, res_pd, res_lqr) in enumerate(results):
+        ax_th = axes[idx, 0]
+        ax_x = axes[idx, 1]
 
-        ax_th = axes[row, 0]
-        ax_x = axes[row, 1]
-        ax_th.plot(res_pd["t"], res_pd["theta"], "--", color="tab:gray", label="PD+Speed")
-        ax_th.plot(res_lqr["t"], res_lqr["theta"], color="tab:blue", label="LQR")
-        ax_th.axhline(45, color="tab:red", linestyle=":", linewidth=0.9)
-        ax_th.axhline(-45, color="tab:red", linestyle=":", linewidth=0.9)
-        ax_th.set_ylabel(f"{label}\nθ (deg)")
+        ax_th.plot(res_pd["t"], res_pd["theta"], "--", color="tab:gray", linewidth=1.5, label="PD+Speed")
+        ax_th.plot(res_lqr["t"], res_lqr["theta"], color="tab:blue", linewidth=1.5, label="LQR")
+        ax_th.set_ylim(-3.0, 3.0)
+        ax_th.set_ylabel(f"{label}\nθ (deg)", fontsize=8)
         ax_th.grid(True)
 
-        ax_x.plot(res_pd["t"], res_pd["x"], "--", color="tab:gray", label="PD+Speed")
-        ax_x.plot(res_lqr["t"], res_lqr["x"], color="tab:green", label="LQR")
-        ax_x.set_ylabel("x (m)")
+        ax_x.plot(res_pd["t"], res_pd["x"], "--", color="tab:gray", linewidth=1.5, label="PD+Speed")
+        ax_x.plot(res_lqr["t"], res_lqr["x"], color="tab:green", linewidth=1.5, label="LQR")
+        ax_x.set_ylabel("x (m)", fontsize=8)
         ax_x.grid(True)
 
-        if row == 0:
-            ax_th.legend(loc="upper right")
-            ax_x.legend(loc="upper right")
+        if idx == 0:
+            ax_th.legend(loc="upper right", fontsize=8)
+            ax_x.legend(loc="upper right", fontsize=8)
 
     axes[-1, 0].set_xlabel("Time (s)")
     axes[-1, 1].set_xlabel("Time (s)")
+    fig.suptitle("Robustness Sweep (Tilt Zoomed to ±3°)", y=0.995)
     plt.tight_layout()
-    plt.savefig("robustness_comparison.png", dpi=150)
+    plt.savefig("robustness_sweep.png", dpi=150)
     plt.show()
