@@ -31,6 +31,7 @@ if __name__ == "__main__":
             fall_limit_deg=30.0,
             init_tilt_deg=10.0,
             randomize_init=True,
+            strong_pos_reward=True,
         )
         model = PPO(
             "MlpPolicy",
@@ -43,13 +44,13 @@ if __name__ == "__main__":
             seed=seed,
         )
         cb = RewardCurveCallback()
-        print(f"\n=== Training PPO Seed {seed} (±10° random init) ===")
+        print(f"\n=== Training PPO (50x pos weight) Seed {seed} ===")
         model.learn(total_timesteps=total_timesteps, callback=cb)
 
-        save_name = f"ppo_balance_seed{seed}"
+        save_name = f"ppo_balance_pos50_seed{seed}"
         model.save(save_name)
         if seed == 0:
-            model.save("ppo_balance")
+            model.save("ppo_balance_pos50")
 
         runs[seed] = (np.array(cb.timesteps), np.array(cb.episode_rewards))
         env.close()
@@ -63,9 +64,9 @@ if __name__ == "__main__":
 
     plt.xlabel("Timesteps")
     plt.ylabel("Episode Return")
-    plt.title("PPO Reward Curves Across 3 Seeds (±10° Random Start)")
+    plt.title("PPO Reward Curves (50x Position Term: 1 - θ² - 5x² - 0.1ẋ² - 0.01u²)")
     plt.legend(loc="lower right")
     plt.grid(True)
     plt.tight_layout()
-    plt.savefig("ppo_multi_seed_curve.png", dpi=150)
+    plt.savefig("ppo_pos50_reward_curve.png", dpi=150)
     plt.show()

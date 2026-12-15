@@ -8,7 +8,7 @@ class RobotParams:
     m_b: float = 0.80        # body mass (kg)
     m_w: float = 0.15        # total wheel mass (kg)
     l: float = 0.15          # distance from wheel axle to body COM (m)
-    r: float = 0.0325      # wheel radius (m)
+    r: float = 0.0335      # wheel radius (m)
     i_b: float = 0.006       # body moment of inertia about COM (kg*m^2)
     i_w: float = 0.0001      # total wheel rotational inertia (kg*m^2)
     kv: float = 0.41         # back-EMF constant (V / (rad/s))

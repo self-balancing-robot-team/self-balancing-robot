@@ -53,9 +53,9 @@ def run_pid_sim(
     theta0_deg: float = 5.0 ,
     t_end: float = 5.0,
     dt_ctrl: float = 0.005,
-    kp: float = 35.0,
+    kp: float = 10.0,
     ki: float = 0.0,
-    kd: float = 5.0,
+    kd: float = 0.6,
 ):
     model = WheeledRobotModel()
     pid = PIDController(kp=kp, ki=ki, kd=kd, dt=dt_ctrl)

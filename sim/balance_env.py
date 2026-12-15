@@ -17,6 +17,7 @@ class WheeledBalanceEnv(gym.Env):
         init_tilt_deg: float = 10.0,
         randomize_init: bool = True,
         r_motor: float = 11.5,
+        strong_pos_reward: bool = False,
     ):
         super().__init__()
         self.dt = float(dt)
@@ -24,6 +25,7 @@ class WheeledBalanceEnv(gym.Env):
         self.fall_limit_rad = float(np.deg2rad(fall_limit_deg))
         self.init_tilt_rad = float(np.deg2rad(init_tilt_deg))
         self.randomize_init = randomize_init
+        self.strong_pos_reward = bool(strong_pos_reward)
 
         self.model = WheeledRobotModel(RobotParams(r_motor=r_motor))
 
@@ -54,7 +56,16 @@ class WheeledBalanceEnv(gym.Env):
         self.step_count += 1
 
         x, x_dot, theta, theta_dot = self.state
-        reward = float(1.0 - (theta ** 2) - 0.1 * (x ** 2) - 0.01 * (u ** 2))
+        if self.strong_pos_reward:
+            reward = float(
+                1.0
+                - (theta ** 2)
+                - 5.0 * (x ** 2)
+                - 0.1 * (x_dot ** 2)
+                - 0.01 * (u ** 2)
+            )
+        else:
+            reward = float(1.0 - (theta ** 2) - 0.1 * (x ** 2) - 0.01 * (u ** 2))
 
         terminated = bool(abs(theta) > self.fall_limit_rad)
         truncated = bool(self.step_count >= self.max_steps)
