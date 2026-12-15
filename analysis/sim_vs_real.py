@@ -1,15 +1,42 @@
 import argparse
+import csv
 import glob
 import os
 import sys
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sim"))
 from pid_balance import rk4_step
 from robot_model import RobotParams, WheeledRobotModel
+
+
+def load_run_csv(csv_path: str):
+    with open(csv_path, "r", newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+
+    if not rows:
+        raise ValueError(f"CSV file is empty: {csv_path}")
+
+    t_real = np.array([float(r["t_s"]) for r in rows], dtype=float)
+    t_rel = t_real - t_real[0]
+
+    fieldnames = set(rows[0].keys())
+    if "theta_deg" in fieldnames:
+        th_real_deg = np.array([float(r["theta_deg"]) for r in rows], dtype=float)
+        theta0_rad = float(np.deg2rad(th_real_deg[0]))
+    elif "theta_rad" in fieldnames:
+        th_rad = np.array([float(r["theta_rad"]) for r in rows], dtype=float)
+        theta0_rad = float(th_rad[0])
+        th_real_deg = np.rad2deg(th_rad)
+    else:
+        th_rad = np.array([float(r["theta"]) for r in rows], dtype=float)
+        theta0_rad = float(th_rad[0])
+        th_real_deg = np.rad2deg(th_rad)
+
+    return t_rel, theta0_rad, th_real_deg
 
 
 def main():
@@ -27,19 +54,7 @@ def main():
             raise FileNotFoundError("No CSV found in data/real_runs/. Record one from dashboard.py first.")
         csv_path = files[-1]
 
-    df = pd.read_csv(csv_path)
-    t_real = df["t_s"].to_numpy(dtype=float)
-    t_rel = t_real - t_real[0]
-
-    if "theta_deg" in df.columns:
-        th_real_deg = df["theta_deg"].to_numpy(dtype=float)
-        theta0_rad = float(np.deg2rad(th_real_deg[0]))
-    elif "theta_rad" in df.columns:
-        theta0_rad = float(df["theta_rad"].iloc[0])
-        th_real_deg = np.rad2deg(df["theta_rad"].to_numpy(dtype=float))
-    else:
-        theta0_rad = float(df["theta"].iloc[0])
-        th_real_deg = np.rad2deg(df["theta"].to_numpy(dtype=float))
+    t_rel, theta0_rad, th_real_deg = load_run_csv(csv_path)
 
     model = WheeledRobotModel(RobotParams(r=0.0335))
     state = np.array([0.0, 0.0, theta0_rad, 0.0], dtype=float)
@@ -49,7 +64,6 @@ def main():
         th_sim_deg.append(float(np.rad2deg(state[2])))
         dt_step = float(t_rel[i + 1] - t_rel[i]) if i + 1 < len(t_rel) else args.dt
         dt_step = max(1e-4, min(dt_step, 0.05))
-        # Tilt-only PD (no position/speed feedback terms)
         u = float(np.clip(args.kp * state[2] + args.kd * state[3], -1.0, 1.0))
         state = rk4_step(model, state, u=u, dt=dt_step, substeps=5)
 
